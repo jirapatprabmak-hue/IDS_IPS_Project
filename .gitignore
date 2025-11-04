@@ -1,0 +1,67 @@
+# ============================
+# 🧠 DATASET FILES (ignore CSVs)
+# ============================
+Dataset/
+IDS_IPS_Demo/temp_uploads
+
+# หรือถ้าโฟลเดอร์ Dataset อยู่ลึกกว่านี้
+# src/Dataset/*.csv
+# data/Dataset/*.csv
+
+# ============================
+# 🔒 Common large / generated files
+# ============================
+*.pkl
+*.pickle
+*.joblib
+*.h5
+*.npz
+*.npy
+
+# ============================
+# 🧰 Python venv / cache
+# ============================
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# ============================
+# 📄 Logs / temporary
+# ============================
+*.log
+*.tmp
+*.bak
+
+# ============================
+# 💾 Jupyter / IDE
+# ============================
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# Ignore all datasets
+Dataset/*.csv
+
+# Ignore model files
+*.pkl
+*.h5
+*.pt
+*.joblib
+
+# Ignore Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Ignore venv
+venv/
+
+# Ignore logs
+*.log
+*.tmp
+
+# Ignore Jupyter checkpoints
+.ipynb_checkpoints/

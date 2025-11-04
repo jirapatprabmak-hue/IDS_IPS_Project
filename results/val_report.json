@@ -1,0 +1,25 @@
+{
+    "best_params": {
+        "n_estimators": 150,
+        "min_samples_split": 5,
+        "min_samples_leaf": 1,
+        "max_features": "sqrt",
+        "max_depth": null
+    },
+    "accuracy": 0.996526735307796,
+    "precision": 0.8594982078853046,
+    "recall": 0.9994442900805779,
+    "f1": 0.9242034943473793,
+    "roc_auc": 0.9995670270403325,
+    "far": 0.0035364166716785952,
+    "confusion_matrix": [
+        [
+            165682,
+            588
+        ],
+        [
+            2,
+            3597
+        ]
+    ]
+}
