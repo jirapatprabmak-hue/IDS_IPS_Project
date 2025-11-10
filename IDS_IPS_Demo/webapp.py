@@ -11,6 +11,7 @@ import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
+import altair as alt
 from scipy import sparse
 
 # ---------- PATHS ----------
@@ -25,6 +26,7 @@ MODEL_PATHS = [
 ]
 PREPROC_PATHS = [os.path.join(JOBLIB_DIR, "preprocessor.joblib")]
 SCALER_PATH = os.path.join(JOBLIB_DIR, "scaler.joblib")
+FEATURE_META_PATH = os.path.join(JOBLIB_DIR, "feature_meta.joblib")
 ENCODER_PATH = os.path.join(JOBLIB_DIR, "encoder.joblib")
 
 # ---------- PAGE CONFIG ----------
@@ -33,48 +35,7 @@ st.title("Intelligent IDS/IPS — Web Demo")
 st.caption("ระบบตรวจจับการบุกรุกเครือข่าย: วิเคราะห์ Flow Traffic ว่าเป็นปกติ (Benign) หรือผิดปกติ (Attack)")
 
 # =========================================================
-#               HELPER: ALIGN COLUMNS & CLEAN DATA
-# =========================================================
-def clean_dataframe(df: pd.DataFrame) -> pd.DataFrame:
-    """ปรับ dtype ให้ถูกต้อง, แปลงค่าผิดรูปแบบ และลบค่าว่าง"""
-    df = df.copy()
-
-    # แยกคอลัมน์ตัวเลขและหมวดหมู่
-    numeric_cols = [
-        "dur", "sbytes", "dbytes", "spkts", "dpkts", "sttl", "dttl",
-        "sport", "dsport", "smeansz", "dmeansz", "sintpkt", "dintpkt"
-    ]
-    cat_cols = ["proto", "state", "service"]
-
-    # ตัวเลข: แปลงให้เป็น float (ถ้า string ก็ coercion)
-    for col in numeric_cols:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    # หมวดหมู่: แปลงเป็น string + lowercase + strip
-    for col in cat_cols:
-        if col in df.columns:
-            df[col] = df[col].astype(str).str.strip().str.lower()
-
-    # เติม missing ด้วยค่า default
-    df = df.fillna(0)
-
-    return df
-
-
-def align_columns(df, reference_cols):
-    """เติมคอลัมน์ที่หายไปให้ครบตาม preprocessor.feature_names_in_"""
-    missing = set(reference_cols) - set(df.columns)
-    if missing:
-        st.warning(f"พบคอลัมน์หายไป {len(missing)} columns — จะเติมค่า default 0 ให้")
-        for col in missing:
-            df[col] = 0
-    # จัดเรียงตาม preprocessor เดิม
-    return df[reference_cols]
-
-
-# =========================================================
-#               LOAD ARTIFACTS
+#               LOAD ARTIFACTS (UPDATED)
 # =========================================================
 @st.cache_resource(show_spinner=True)
 def load_model_and_preprocessor():
@@ -104,16 +65,21 @@ def load_model_and_preprocessor():
             raise FileNotFoundError("ไม่พบ preprocessor.joblib หรือ scaler.joblib/encoder.joblib")
         preproc_path = "(scaler + encoder)"
 
-    return model, preproc, scaler, encoder, model_path, preproc_path
+    # โหลด feature metadata ถ้ามี
+    feature_meta = None
+    if os.path.exists(FEATURE_META_PATH):
+        feature_meta = joblib.load(FEATURE_META_PATH)
+
+    return model, preproc, scaler, encoder, feature_meta, model_path, preproc_path
 
 
 with st.spinner("กำลังโหลดโมเดลและตัวแปลงข้อมูล..."):
-    model, PREPROC_PIPE, SCALER, ENCODER, MODEL_USED, PREPROC_USED = load_model_and_preprocessor()
+    model, PREPROC_PIPE, SCALER, ENCODER, FEATURE_META, MODEL_USED, PREPROC_USED = load_model_and_preprocessor()
 
 st.info(f"ใช้งานโมเดลจาก: {os.path.basename(MODEL_USED)} | ตัวแปลง: {os.path.basename(PREPROC_USED) if isinstance(PREPROC_USED, str) else PREPROC_USED}")
 
 # =========================================================
-#               PREPROCESSING
+#               PREPROCESSING (UPDATED)
 # =========================================================
 def _ensure_2d(X):
     if sparse.issparse(X):
@@ -126,21 +92,123 @@ def _ensure_2d(X):
 
 def preprocess_df(df: pd.DataFrame) -> np.ndarray:
     """ทำความสะอาดข้อมูลและแปลงให้พร้อมเข้าโมเดล"""
-    df = clean_dataframe(df)
+    df = df.copy()
 
+    # =========================================================
+    # โหลดข้อมูลจาก metadata (cat_cols / num_cols)
+    # =========================================================
+    cat_cols = FEATURE_META["cat_cols"] if FEATURE_META else []
+    num_cols = FEATURE_META["num_cols"] if FEATURE_META else []
+
+    # ------------------------------
+    # บังคับ dtype เบื้องต้น
+    # ------------------------------
+    if len(num_cols) > 0:
+        for col in num_cols:
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+    if len(cat_cols) > 0:
+        for col in cat_cols:
+            if col in df.columns:
+                df[col] = df[col].astype(str).fillna("unknown")
+
+    # =========================================================
+    # จัดคอลัมน์และแปลงข้อมูลด้วย pipeline
+    # =========================================================
     if PREPROC_PIPE is not None:
         if hasattr(PREPROC_PIPE, "feature_names_in_"):
             ref_cols = PREPROC_PIPE.feature_names_in_
-            df = align_columns(df, ref_cols)
+
+            # ตรวจคอลัมน์หาย
+            missing = set(ref_cols) - set(df.columns)
+            if missing:
+                st.warning(f"พบคอลัมน์หายไป {len(missing)} columns — จะเติมค่า default ให้ตามประเภทข้อมูล")
+                for col in missing:
+                    if FEATURE_META:
+                        if col in FEATURE_META.get("num_cols", []):
+                            df[col] = 0
+                        elif col in FEATURE_META.get("cat_cols", []):
+                            df[col] = "unknown"
+                        else:
+                            df[col] = 0
+                    else:
+                        df[col] = 0
+
+            # จัดลำดับคอลัมน์ให้ตรงกับ preprocessor
+            df = df[ref_cols]
+
+        # =====================================================
+        # ตรวจ dtype และ cast อีกครั้งก่อน transform
+        # =====================================================
+
+        if FEATURE_META:
+            num_cols = FEATURE_META.get("num_cols", [])
+            cat_cols = FEATURE_META.get("cat_cols", [])
+            for c in num_cols:
+                if c in df.columns:
+                    df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+            for c in cat_cols:
+                if c in df.columns:
+                    df[c] = df[c].astype(str).fillna("unknown")
+
+
+
+        # =====================================================
+        # แปลงข้อมูลผ่าน preprocessor
+        # =====================================================
         try:
             X = PREPROC_PIPE.transform(df)
         except Exception as e:
             st.error("เกิดข้อผิดพลาดระหว่างการแปลงข้อมูล — ตรวจสอบคอลัมน์และชนิดข้อมูลอีกครั้ง")
             st.exception(e)
             raise e
+
         return _ensure_2d(X)
 
-    # fallback: ใช้ scaler + encoder แยก
+    # =========================================================
+    # fallback (กรณีไม่มี preprocessor)
+    # =========================================================
+    num_df = df.select_dtypes(include=[np.number])
+    cat_df = df.select_dtypes(exclude=[np.number])
+
+    X_num = SCALER.transform(num_df) if SCALER is not None and not num_df.empty else None
+    X_cat = ENCODER.transform(cat_df) if ENCODER is not None and not cat_df.empty else None
+
+    if X_num is None and X_cat is None:
+        raise ValueError("ไม่มีข้อมูลให้แปลง (คอลัมน์ว่าง)")
+    if X_num is None:
+        X = X_cat
+    elif X_cat is None:
+        X = X_num
+    else:
+        X = np.concatenate([X_num, X_cat], axis=1)
+
+    return _ensure_2d(X)
+
+
+    # =========================================================
+    # fallback (กรณีไม่มี preprocessor)
+    # =========================================================
+    num_df = df.select_dtypes(include=[np.number])
+    cat_df = df.select_dtypes(exclude=[np.number])
+
+    X_num = SCALER.transform(num_df) if SCALER is not None and not num_df.empty else None
+    X_cat = ENCODER.transform(cat_df) if ENCODER is not None and not cat_df.empty else None
+
+    if X_num is None and X_cat is None:
+        raise ValueError("ไม่มีข้อมูลให้แปลง (คอลัมน์ว่าง)")
+    if X_num is None:
+        X = X_cat
+    elif X_cat is None:
+        X = X_num
+    else:
+        X = np.concatenate([X_num, X_cat], axis=1)
+
+    return _ensure_2d(X)
+
+
+
+    # fallback (ถ้าไม่มี preprocessor)
     num_df = df.select_dtypes(include=[np.number])
     cat_df = df.select_dtypes(exclude=[np.number])
 
@@ -169,6 +237,7 @@ def predict_scores(X: np.ndarray):
     else:
         scores = pred.astype(float)
     return pred, scores
+
 
 # =========================================================
 #               UI: SELECT MODE
@@ -225,11 +294,42 @@ if mode == "Single Flow":
             pred, scores = predict_scores(X)
             is_attack = int(pred[0]) == 1
             score = float(scores[0])
+            
+            # Show metrics and progress bar
+            col1, col2 = st.columns([1,3])
+            with col1:
+                attack_pct = 100.0 if is_attack else 0.0
+                st.metric("Attack probability", f"{score:.2%}", f"{1}/{1}")
+            with col2:
+                st.progress(score)
+            
+            # Show prediction result
             if is_attack:
                 st.error(f"Attack Detected!  (Confidence: {score:.2%})")
             else:
                 st.success(f"Normal Traffic  (Confidence: {(1 - score):.2%})")
+            
             st.dataframe(df)
+            
+            # Add visualization chart
+            counts_df = pd.DataFrame([
+                {"Prediction": "Attack" if is_attack else "Normal", 
+                 "count": 1, 
+                 "percent": 100.0,
+                 "label": f"1 (100.00%)"}
+            ])
+            order = ["Attack", "Normal"]
+            counts_df['Prediction'] = pd.Categorical(counts_df['Prediction'], categories=order, ordered=True)
+            
+            bars = alt.Chart(counts_df).mark_bar().encode(
+                x=alt.X('Prediction:N', sort=order),
+                y=alt.Y('count:Q'),
+                color=alt.Color('Prediction:N', scale=alt.Scale(domain=order, range=['#ff6361', '#66b3ff']), legend=None)
+            )
+            labels = bars.mark_text(dy=-12, color='black', fontWeight='bold').encode(text='label:N')
+            chart = (bars + labels).properties(width=700, height=350)
+            st.altair_chart(chart, use_container_width=True)
+            
         except Exception as e:
             st.exception(e)
 
@@ -266,11 +366,41 @@ elif mode == "อัปโหลดไฟล์ CSV":
                 res["Prediction"] = np.where(preds == 1, "Attack", "Normal")
                 res["Confidence"] = np.round(scores, 4)
                 st.success("วิเคราะห์เสร็จสิ้น")
+
+                # show counts and percentages
+                total = len(res)
+                counts = res["Prediction"].value_counts()
+                attack_count = int(counts.get("Attack", 0))
+                normal_count = int(counts.get("Normal", 0))
+                attack_pct = 100.0 * attack_count / total if total > 0 else 0.0
+
+                col1, col2 = st.columns([1,3])
+                with col1:
+                    st.metric("Attack rate", f"{attack_pct:.2f}%", f"{attack_count}/{total}")
+                with col2:
+                    st.progress(min(max(attack_pct / 100.0, 0.0), 1.0))
+
                 st.dataframe(res.head(30))
-                st.bar_chart(res["Prediction"].value_counts())
+
+                # build counts DataFrame with percent labels for chart
+                counts_df = counts.rename_axis('Prediction').reset_index(name='count')
+                counts_df['percent'] = counts_df['count'] / counts_df['count'].sum() * 100.0
+                counts_df['label'] = counts_df.apply(lambda r: f"{int(r['count'])} ({r['percent']:.2f}%)", axis=1)
+                order = ["Attack", "Normal"]
+                counts_df['Prediction'] = pd.Categorical(counts_df['Prediction'], categories=order, ordered=True)
+                counts_df = counts_df.sort_values('Prediction')
+
+                bars = alt.Chart(counts_df).mark_bar().encode(
+                    x=alt.X('Prediction:N', sort=order),
+                    y=alt.Y('count:Q'),
+                    color=alt.Color('Prediction:N', scale=alt.Scale(domain=order, range=['#ff6361', '#66b3ff']), legend=None)
+                )
+                labels = bars.mark_text(dy=-12, color='black', fontWeight='bold').encode(text='label:N')
+                chart = (bars + labels).properties(width=700, height=350)
+                st.altair_chart(chart, use_container_width=True)
+
                 csv_bytes = res.to_csv(index=False).encode("utf-8")
-                st.download_button("ดาวน์โหลดผลลัพธ์ (CSV)",
-                                   data=csv_bytes, file_name="predictions.csv", mime="text/csv")
+                st.download_button("ดาวน์โหลดผลลัพธ์ (CSV)", data=csv_bytes, file_name="predictions.csv", mime="text/csv")
             except Exception as e:
                 st.error("เกิดข้อผิดพลาดระหว่างการวิเคราะห์")
                 st.exception(e)
@@ -291,11 +421,42 @@ elif mode == "Advanced JSON (กำหนดฟีเจอร์เอง)":
             pred, scores = predict_scores(X)
             is_attack = int(pred[0]) == 1
             score = float(scores[0])
+
+            # Show metrics and progress bar
+            col1, col2 = st.columns([1,3])
+            with col1:
+                attack_pct = 100.0 if is_attack else 0.0
+                st.metric("Attack probability", f"{score:.2%}", f"{1}/{1}")
+            with col2:
+                st.progress(score)
+            
+            # Show prediction result
             if is_attack:
                 st.error(f"Attack Detected!  (Confidence: {score:.2%})")
             else:
                 st.success(f"Normal Traffic  (Confidence: {(1 - score):.2%})")
+            
             st.dataframe(df)
+            
+            # Add visualization chart
+            counts_df = pd.DataFrame([
+                {"Prediction": "Attack" if is_attack else "Normal", 
+                 "count": 1, 
+                 "percent": 100.0,
+                 "label": f"1 (100.00%)"}
+            ])
+            order = ["Attack", "Normal"]
+            counts_df['Prediction'] = pd.Categorical(counts_df['Prediction'], categories=order, ordered=True)
+            
+            bars = alt.Chart(counts_df).mark_bar().encode(
+                x=alt.X('Prediction:N', sort=order),
+                y=alt.Y('count:Q'),
+                color=alt.Color('Prediction:N', scale=alt.Scale(domain=order, range=['#ff6361', '#66b3ff']), legend=None)
+            )
+            labels = bars.mark_text(dy=-12, color='black', fontWeight='bold').encode(text='label:N')
+            chart = (bars + labels).properties(width=700, height=350)
+            st.altair_chart(chart, use_container_width=True)
+            
         except Exception as e:
             st.exception(e)
 
@@ -304,3 +465,5 @@ elif mode == "Advanced JSON (กำหนดฟีเจอร์เอง)":
 # =========================================================
 st.markdown("---")
 st.caption("Tips: ตรวจสอบให้แน่ใจว่าคอลัมน์ของ CSV/JSON ตรงกับตอนที่ใช้เทรนโมเดล และ preprocessor ตั้งค่า handle_unknown='ignore' ไว้แล้ว")
+
+st.info(f"ใช้งานโมเดลจาก: {os.path.basename(MODEL_USED)} | ตัวแปลง: {os.path.basename(PREPROC_USED) if isinstance(PREPROC_USED, str) else PREPROC_USED}")
